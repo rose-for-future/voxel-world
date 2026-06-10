@@ -41,14 +41,21 @@
     display: flex; gap: 6px; z-index: 6;
   }
   .slot {
-    width: 52px; height: 52px; border-radius: 8px;
-    background: rgba(13,17,23,.66); border: 2px solid rgba(255,255,255,.18);
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    color: #c9d1d9; font-size: 10px; gap: 4px; user-select: none;
+    position: relative;
+    width: 62px; height: 62px; border-radius: 8px;
+    background: rgba(13,17,23,.78); border: 2px solid rgba(255,255,255,.18);
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+    padding-bottom: 5px;
+    color: #f0f3f6; font-size: 11px; gap: 3px; user-select: none; white-space: nowrap;
   }
   .slot.active { border-color: #f0b35e; box-shadow: 0 0 10px rgba(240,179,94,.45); }
-  .slot .chip { width: 20px; height: 20px; border-radius: 4px; border: 1px solid rgba(0,0,0,.3); }
-  .slot .num { position: absolute; }
+  .slot.empty { opacity: .4; }
+  .slot .chip { width: 22px; height: 22px; border-radius: 4px; border: 1px solid rgba(0,0,0,.3); }
+  .slot .key { position: absolute; top: 3px; left: 5px; font-size: 9px; color: #9aa4b2; }
+  .slot .count {
+    position: absolute; top: 2px; right: 5px;
+    font-size: 11px; font-weight: 700; color: #f0b35e;
+  }
 
   /* 开始遮罩 */
   #mask {
@@ -72,11 +79,12 @@
 
 <div id="panel">
   <h1>体素世界 <span style="color:#f0b35e">Voxel</span></h1>
-  <a href="https://github.com/rose-for-future/voxel-world" target="_blank" rel="noopener">GitHub ↗</a><br>
+  <a href="https://rose-for-future.github.io/">← 返回个人站</a><br>
   <span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span> 移动　<span class="key">空格</span> 跳跃<br>
-  <span class="key">鼠标左键</span> 挖方块<br>
-  <span class="key">鼠标右键</span> 放方块<br>
-  <span class="key">1</span>-<span class="key">5</span> 切换方块　<span class="key">ESC</span> 释放鼠标
+  <span class="key">鼠标左键</span> 挖方块（库存 +1）<br>
+  <span class="key">鼠标右键</span> 放方块（库存 −1）<br>
+  <span class="key">1</span>-<span class="key">5</span> 切换方块　<span class="key">ESC</span> 释放鼠标<br>
+  <span style="color:#9aa4b2">格子右上角的数字是库存数量</span>
 </div>
 
 <div id="hotbar"></div>
@@ -317,21 +325,31 @@
 
   // ---------- 物品栏 ----------
   var current = 1;
+  var inv = { 1: 30, 2: 30, 3: 30, 4: 30, 5: 30 }; // 初始库存：挖+1，放-1
   var hotbar = document.getElementById('hotbar');
   Object.keys(TYPES).forEach(function (t) {
     var slot = document.createElement('div');
-    slot.className = 'slot' + (+t === current ? ' active' : '');
+    slot.className = 'slot';
     slot.dataset.type = t;
-    slot.innerHTML = '<div class="chip" style="background:' + TYPES[t].base + '"></div>' +
-                     '<div>' + t + ' ' + TYPES[t].name + '</div>';
+    slot.innerHTML = '<span class="key">' + t + '</span>' +
+                     '<span class="count"></span>' +
+                     '<div class="chip" style="background:' + TYPES[t].base + '"></div>' +
+                     '<div>' + TYPES[t].name + '</div>';
     hotbar.appendChild(slot);
   });
-  function selectType(t) {
-    current = t;
+  function refreshHotbar() {
     Array.prototype.forEach.call(hotbar.children, function (s) {
-      s.classList.toggle('active', +s.dataset.type === t);
+      var t = +s.dataset.type;
+      s.classList.toggle('active', t === current);
+      s.classList.toggle('empty', inv[t] <= 0);
+      s.querySelector('.count').textContent = inv[t];
     });
   }
+  function selectType(t) {
+    current = t;
+    refreshHotbar();
+  }
+  refreshHotbar();
 
   // ---------- 输入 ----------
   var locked = false;
@@ -365,15 +383,21 @@
     var hit = raycastBlock();
     if (!hit) return;
     var c = hit.cell;
-    if (e.button === 0) {                      // 挖
+    if (e.button === 0) {                      // 挖：进库存
       if (c[1] === 0) return;                  // 底层不可破坏
+      var bt = WORLD.get(k3(c[0], c[1], c[2]));
       WORLD.delete(k3(c[0], c[1], c[2]));
+      if (bt) inv[bt]++;
+      refreshHotbar();
       rebuildMeshes();
-    } else if (e.button === 2) {               // 放
+    } else if (e.button === 2) {               // 放：消耗库存
+      if (inv[current] <= 0) return;           // 没货了
       var tx = c[0] + hit.normal.x, ty = c[1] + hit.normal.y, tz = c[2] + hit.normal.z;
       if (WORLD.has(k3(tx, ty, tz))) return;
       if (playerOverlapsCell(tx, ty, tz)) return;
       setB(tx, ty, tz, current);
+      inv[current]--;
+      refreshHotbar();
       rebuildMeshes();
     }
   });
