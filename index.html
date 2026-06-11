@@ -83,7 +83,7 @@
   <span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span> 移动　<span class="key">空格</span> 跳跃<br>
   <span class="key">鼠标左键</span> 挖方块（库存 +1）<br>
   <span class="key">鼠标右键</span> 放方块（库存 −1）<br>
-  <span class="key">1</span>-<span class="key">5</span> 切换方块　<span class="key">ESC</span> 释放鼠标<br>
+  <span class="key">1</span>-<span class="key">9</span> 切换方块　<span class="key">ESC</span> 释放鼠标<br>
   <span style="color:#9aa4b2">格子右上角的数字是库存数量</span>
 </div>
 
@@ -101,7 +101,7 @@
   'use strict';
 
   // ---------- 基础常量 ----------
-  var SIZE = 40;                 // 世界边长
+  var SIZE = 80;                 // 世界边长
   var GRAVITY = 24, JUMP_V = 8.5, SPEED = 5.2;
   var REACH = 6;                 // 可交互距离
   var HW = 0.3, PH = 1.8, EYE = 1.62; // 玩家半宽/身高/眼高
@@ -111,7 +111,11 @@
     2: { name: '泥土',   base: '#8a6038' },
     3: { name: '石头',   base: '#909398' },
     4: { name: '木头',   base: '#8a663a' },
-    5: { name: '树叶',   base: '#4a8f3c' }
+    5: { name: '树叶',   base: '#4a8f3c' },
+    6: { name: '沙子',   base: '#d8c98a' },
+    7: { name: '砖块',   base: '#a5523c' },
+    8: { name: '玻璃',   base: '#bfe3f2', opacity: 0.55 },
+    9: { name: '雪',     base: '#eef2f5' }
   };
 
   // ---------- 场景 ----------
@@ -123,7 +127,7 @@
   renderer.setClearColor(0xa8d8f0);
 
   var scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0xa8d8f0, 35, 110);
+  scene.fog = new THREE.Fog(0xa8d8f0, 50, 160);
 
   var camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 300);
   camera.rotation.order = 'YXZ';
@@ -156,6 +160,21 @@
       ctx.fillStyle = 'rgba(0,0,0,.2)';
       for (var k = 0; k < 12; k++) ctx.fillRect((Math.random() * 16) | 0, (Math.random() * 16) | 0, 2, 2);
     }
+    if (type === 7) { // 砖块：砖缝
+      ctx.fillStyle = 'rgba(240,230,215,.55)';
+      for (var by = 0; by < 16; by += 4) {
+        ctx.fillRect(0, by, 16, 1);
+        var off = (by / 4) % 2 ? 4 : 0;
+        for (var bx = off; bx < 16; bx += 8) ctx.fillRect(bx, by, 1, 4);
+      }
+    }
+    if (type === 8) { // 玻璃：边框 + 高光斜线
+      ctx.strokeStyle = 'rgba(255,255,255,.8)';
+      ctx.strokeRect(0.5, 0.5, 15, 15);
+      ctx.fillStyle = 'rgba(255,255,255,.6)';
+      ctx.fillRect(3, 9, 1, 4); ctx.fillRect(4, 8, 1, 1);
+      ctx.fillRect(5, 7, 1, 1); ctx.fillRect(6, 6, 1, 1);
+    }
     var tex = new THREE.CanvasTexture(c);
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
@@ -165,7 +184,9 @@
 
   var materials = {}, boxGeo = new THREE.BoxGeometry(1, 1, 1);
   Object.keys(TYPES).forEach(function (t) {
-    materials[t] = new THREE.MeshLambertMaterial({ map: makeTexture(+t) });
+    var opts = { map: makeTexture(+t) };
+    if (TYPES[t].opacity) { opts.transparent = true; opts.opacity = TYPES[t].opacity; }
+    materials[t] = new THREE.MeshLambertMaterial(opts);
   });
 
   // ---------- 世界数据 ----------
@@ -175,25 +196,38 @@
   function setB(x, y, z, t) { WORLD.set(k3(x, y, z), t); }
 
   function heightAt(x, z) {
-    var h = 4 + 2.2 * Math.sin(x * 0.28) + 1.8 * Math.cos(z * 0.24) + 1.4 * Math.sin((x + z) * 0.13);
-    return Math.max(2, Math.min(8, Math.round(h)));
+    var h = 5
+      + 3.6 * Math.sin(x * 0.15) * Math.cos(z * 0.12)
+      + 2.6 * Math.sin(x * 0.06 + z * 0.08)
+      + 1.5 * Math.sin((x - z) * 0.21)
+      + 1.1 * Math.cos(x * 0.31) * Math.sin(z * 0.27);
+    return Math.max(1, Math.min(13, Math.round(h)));
   }
+
+  var SNOW_H = 11, SAND_H = 2; // 雪线 / 沙滩线
 
   function generateTerrain() {
     for (var x = 0; x < SIZE; x++) {
       for (var z = 0; z < SIZE; z++) {
         var h = heightAt(x, z);
         for (var y = 0; y <= h; y++) {
-          var t = (y === h) ? 1 : (y >= h - 2 ? 2 : 3);
+          var t;
+          if (y === h)      t = h >= SNOW_H ? 9 : (h <= SAND_H ? 6 : 1); // 顶层：雪/沙/草
+          else if (y >= h - 2) t = h <= SAND_H ? 6 : 2;                   // 表层下：沙/泥土
+          else              t = 3;                                        // 深层：石头
           setB(x, y, z, t);
         }
       }
     }
-    // 树
-    for (var i = 0; i < 9; i++) {
+    // 树（只长在草地上，数量随面积）
+    var treeCount = (SIZE * SIZE / 230) | 0, planted = 0, tries = 0;
+    while (planted < treeCount && tries++ < treeCount * 10) {
       var tx = 3 + ((Math.random() * (SIZE - 6)) | 0);
       var tz = 3 + ((Math.random() * (SIZE - 6)) | 0);
-      var ty = heightAt(tx, tz) + 1;
+      var th = heightAt(tx, tz);
+      if (th >= SNOW_H || th <= SAND_H) continue;
+      planted++;
+      var ty = th + 1;
       var trunkH = 3 + ((Math.random() * 2) | 0);
       for (var ti = 0; ti < trunkH; ti++) setB(tx, ty + ti, tz, 4);
       var top = ty + trunkH;
@@ -221,7 +255,8 @@
   function rebuildMeshes() {
     Object.keys(typeMeshes).forEach(function (t) { scene.remove(typeMeshes[t].mesh); });
     typeMeshes = {};
-    var byType = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+    var byType = {};
+    Object.keys(TYPES).forEach(function (t) { byType[t] = []; });
     WORLD.forEach(function (t, key) {
       var p = key.split(',');
       var x = +p[0], y = +p[1], z = +p[2];
@@ -325,7 +360,8 @@
 
   // ---------- 物品栏 ----------
   var current = 1;
-  var inv = { 1: 30, 2: 30, 3: 30, 4: 30, 5: 30 }; // 初始库存：挖+1，放-1
+  var inv = {}; // 初始库存：挖+1，放-1
+  Object.keys(TYPES).forEach(function (t) { inv[t] = 30; });
   var hotbar = document.getElementById('hotbar');
   Object.keys(TYPES).forEach(function (t) {
     var slot = document.createElement('div');
@@ -372,7 +408,7 @@
 
   document.addEventListener('keydown', function (e) {
     keys[e.code] = true;
-    if (e.code >= 'Digit1' && e.code <= 'Digit5') selectType(+e.code.slice(5));
+    if (e.code >= 'Digit1' && e.code <= 'Digit9') selectType(+e.code.slice(5));
     if (e.code === 'Space') e.preventDefault();
   });
   document.addEventListener('keyup', function (e) { keys[e.code] = false; });
