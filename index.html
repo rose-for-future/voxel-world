@@ -71,10 +71,21 @@
     margin-top: 22px; padding: 12px 38px; border-radius: 999px;
     background: #f0b35e; color: #1a1205; font-weight: 700; font-size: 16px;
   }
+
+  /* 小地图 */
+  #minimap {
+    position: fixed; right: 16px; top: 16px; z-index: 6;
+    width: 160px; height: 160px; border-radius: 10px;
+    border: 1px solid rgba(255,255,255,.18);
+    box-shadow: 0 4px 18px rgba(0,0,0,.4);
+    background: rgba(13,17,23,.6);
+    image-rendering: pixelated; image-rendering: crisp-edges;
+  }
 </style>
 </head>
 <body>
 <canvas id="scene"></canvas>
+<canvas id="minimap" width="160" height="160" hidden></canvas>
 <div id="crosshair" hidden></div>
 
 <div id="panel">
@@ -84,14 +95,15 @@
   <span class="key">鼠标左键</span> 挖方块（库存 +1）<br>
   <span class="key">鼠标右键</span> 放方块（库存 −1）<br>
   <span class="key">1</span>-<span class="key">9</span> 切换方块　<span class="key">ESC</span> 释放鼠标<br>
-  <span style="color:#9aa4b2">格子右上角的数字是库存数量</span>
+  <span class="key">F5</span> 切换视角（第三人称 ↔ 第一人称）<br>
+  <span style="color:#9aa4b2">右上角小地图显示你的位置与朝向</span>
 </div>
 
 <div id="hotbar"></div>
 
 <div id="mask">
   <h2>体素<span>世界</span></h2>
-  <p>一个类 Minecraft 的网页小实验<br>挖掉方块 · 搭建你自己的东西</p>
+  <p>一个类 Minecraft 的网页小实验<br>第三人称方块人 · 挖掉方块 · 搭建你自己的东西<br><span style="font-size:12px;opacity:.8">F5 切换视角 · 右上角小地图</span></p>
   <div class="cta">点击开始</div>
 </div>
 
@@ -101,10 +113,13 @@
   'use strict';
 
   // ---------- 基础常量 ----------
-  var SIZE = 80;                 // 世界边长
+  var SIZE = 160;                // 世界边长
+  var CHUNK = 32;                // 分块边长（SIZE/CHUNK = 5 块/轴）
   var GRAVITY = 24, JUMP_V = 8.5, SPEED = 5.2;
   var REACH = 6;                 // 可交互距离
   var HW = 0.3, PH = 1.8, EYE = 1.62; // 玩家半宽/身高/眼高
+  var CAM_DIST = 4.5;            // 第三人称相机距离
+  var MAXY = 48;                 // 建造高度上限 / 小地图列扫描上限（放块不得超过，保证小地图一致）
 
   var TYPES = {
     1: { name: '草方块', base: '#6abf4b' },
@@ -127,9 +142,9 @@
   renderer.setClearColor(0xa8d8f0);
 
   var scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0xa8d8f0, 50, 160);
+  scene.fog = new THREE.Fog(0xa8d8f0, 70, 240);
 
-  var camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 300);
+  var camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 500);
   camera.rotation.order = 'YXZ';
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0x7fa05a, 0.95));
@@ -190,10 +205,24 @@
   });
 
   // ---------- 世界数据 ----------
-  var WORLD = new Map(); // "x,y,z" -> type
+  var WORLD = new Map();      // "x,y,z" -> type
+  var chunkCells = new Map(); // "cx,cz" -> Set of "x,y,z"（该块内所有方块，供分块重建）
   function k3(x, y, z) { return x + ',' + y + ',' + z; }
+  function ckey(x, z) { return Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK); }
   function getB(x, y, z) { return WORLD.get(k3(x, y, z)); }
-  function setB(x, y, z, t) { WORLD.set(k3(x, y, z), t); }
+  function setB(x, y, z, t) {
+    var key = k3(x, y, z);
+    WORLD.set(key, t);
+    var ck = ckey(x, z), set = chunkCells.get(ck);
+    if (!set) { set = new Set(); chunkCells.set(ck, set); }
+    set.add(key);
+  }
+  function delB(x, y, z) {
+    var key = k3(x, y, z);
+    WORLD.delete(key);
+    var set = chunkCells.get(ckey(x, z));
+    if (set) set.delete(key);
+  }
 
   function heightAt(x, z) {
     var h = 5
@@ -234,16 +263,17 @@
       for (var lx = -1; lx <= 1; lx++)
         for (var lz = -1; lz <= 1; lz++)
           for (var ly = 0; ly <= 1; ly++) {
-            var key = k3(tx + lx, top - ly, tz + lz);
-            if (!WORLD.has(key)) WORLD.set(key, 5);
+            if (!WORLD.has(k3(tx + lx, top - ly, tz + lz))) setB(tx + lx, top - ly, tz + lz, 5);
           }
       setB(tx, top + 1, tz, 5);
     }
   }
 
-  // ---------- 渲染（按类型 InstancedMesh，只渲染暴露方块） ----------
-  var typeMeshes = {}; // type -> { mesh, cells }
+  // ---------- 分块渲染（每块按类型 InstancedMesh，只渲染暴露方块） ----------
   var NEI = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+  var NCH = Math.ceil(SIZE / CHUNK);          // 每轴块数
+  var chunkMeshes = new Map();                // "cx,cz" -> { type: InstancedMesh(userData.cells) }
+  var _m4 = new THREE.Matrix4();
 
   function isExposed(x, y, z) {
     for (var i = 0; i < 6; i++) {
@@ -252,30 +282,71 @@
     return false;
   }
 
-  function rebuildMeshes() {
-    Object.keys(typeMeshes).forEach(function (t) { scene.remove(typeMeshes[t].mesh); });
-    typeMeshes = {};
+  // 重建单个块：清掉旧网格，对块内暴露方块按类型建 InstancedMesh
+  function buildChunk(cx, cz) {
+    var ck = cx + ',' + cz;
+    var old = chunkMeshes.get(ck);
+    if (old) Object.keys(old).forEach(function (t) { scene.remove(old[t]); old[t].dispose(); });
+    var entry = {};
+    chunkMeshes.set(ck, entry);
+    var cells = chunkCells.get(ck);
+    if (!cells || !cells.size) return;
     var byType = {};
-    Object.keys(TYPES).forEach(function (t) { byType[t] = []; });
-    WORLD.forEach(function (t, key) {
+    cells.forEach(function (key) {
       var p = key.split(',');
       var x = +p[0], y = +p[1], z = +p[2];
-      if (isExposed(x, y, z)) byType[t].push([x, y, z]);
+      if (!isExposed(x, y, z)) return;
+      var t = WORLD.get(key);
+      (byType[t] || (byType[t] = [])).push([x, y, z]);
     });
-    var m4 = new THREE.Matrix4();
     Object.keys(byType).forEach(function (t) {
-      var cells = byType[t];
-      if (!cells.length) return;
-      var mesh = new THREE.InstancedMesh(boxGeo, materials[t], cells.length);
-      for (var i = 0; i < cells.length; i++) {
-        m4.setPosition(cells[i][0] + 0.5, cells[i][1] + 0.5, cells[i][2] + 0.5);
-        mesh.setMatrixAt(i, m4);
+      var list = byType[t];
+      var mesh = new THREE.InstancedMesh(boxGeo, materials[t], list.length);
+      for (var i = 0; i < list.length; i++) {
+        _m4.setPosition(list[i][0] + 0.5, list[i][1] + 0.5, list[i][2] + 0.5);
+        mesh.setMatrixAt(i, _m4);
       }
       mesh.instanceMatrix.needsUpdate = true;
-      mesh.userData.cells = cells;
+      mesh.userData.cells = list;
       scene.add(mesh);
-      typeMeshes[t] = { mesh: mesh, cells: cells };
+      entry[t] = mesh;
     });
+  }
+
+  function buildAllChunks() {
+    for (var cx = 0; cx < NCH; cx++)
+      for (var cz = 0; cz < NCH; cz++)
+        buildChunk(cx, cz);
+  }
+
+  // 编辑某格后只重建受影响的块：本块 + 跨块的 x/z 面邻居所在块
+  function updateChunksFor(x, z) {
+    var cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    var todo = [[cx, cz]];
+    if (x % CHUNK === 0)         todo.push([cx - 1, cz]);
+    if (x % CHUNK === CHUNK - 1) todo.push([cx + 1, cz]);
+    if (z % CHUNK === 0)         todo.push([cx, cz - 1]);
+    if (z % CHUNK === CHUNK - 1) todo.push([cx, cz + 1]);
+    for (var i = 0; i < todo.length; i++) {
+      var c = todo[i];
+      if (c[0] < 0 || c[1] < 0 || c[0] >= NCH || c[1] >= NCH) continue;
+      buildChunk(c[0], c[1]);
+    }
+  }
+
+  // 收集玩家附近(REACH 内)块的网格，供射线检测（REACH<CHUNK，最多 2×2 块）
+  // 复用同一数组，避免每帧新建数组/闭包
+  var _nearMeshes = [];
+  function meshesNear(px, pz) {
+    var minc = Math.floor((px - REACH) / CHUNK), maxc = Math.floor((px + REACH) / CHUNK);
+    var minr = Math.floor((pz - REACH) / CHUNK), maxr = Math.floor((pz + REACH) / CHUNK);
+    _nearMeshes.length = 0;
+    for (var cx = minc; cx <= maxc; cx++)
+      for (var cz = minr; cz <= maxr; cz++) {
+        var e = chunkMeshes.get(cx + ',' + cz);
+        if (e) for (var t in e) _nearMeshes.push(e[t]);
+      }
+    return _nearMeshes;
   }
 
   // ---------- 玩家 ----------
@@ -284,6 +355,79 @@
   var vel = new THREE.Vector3();
   var yaw = -Math.PI / 4, pitch = -0.15, onGround = false;
   var keys = {};
+
+  // ---------- 视角状态 ----------
+  var viewMode = 1;               // 0=第一人称 1=第三人称背后 2=第三人称正面
+  var swingT = 0;                 // 挖击挥臂剩余时间
+  var walkPhase = 0;              // 走路摆动相位
+  var isMoving = false;
+  var aimDir = new THREE.Vector3(), eyePos = new THREE.Vector3();
+  var _euler = new THREE.Euler(0, 0, 0, 'YXZ'), _camDir = new THREE.Vector3();
+  function getAimDir() { _euler.set(pitch, yaw, 0); return aimDir.set(0, 0, -1).applyEuler(_euler); }
+  function getEye()    { return eyePos.set(pos.x, pos.y + EYE, pos.z); }
+
+  // ---------- 方块人（盒子拼的类史蒂夫小人，跟随移动/朝向） ----------
+  var SKIN = 0xe8b98c, SHIRT = 0x3aa0d8, PANTS = 0x3a4a6b, FACE = 0x222428;
+  var avatar = new THREE.Group();
+  function box(w, h, d, color) { return new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color: color })); }
+  function limb(w, h, d, color, px, pivotY) {  // pivot 在肩/胯，便于摆动
+    var g = new THREE.Group(); g.position.set(px, pivotY, 0);
+    var m = box(w, h, d, color); m.position.y = -h / 2; g.add(m);
+    avatar.add(g); return g;
+  }
+  var torso = box(0.5, 0.6, 0.25, SHIRT); torso.position.y = 1.05; avatar.add(torso);
+  var head  = box(0.5, 0.5, 0.5, SKIN);   head.position.y = 1.6;   avatar.add(head);
+  [-0.12, 0.12].forEach(function (ex) {        // 眼睛（正面 -Z）
+    var e = box(0.08, 0.08, 0.02, FACE); e.position.set(ex, 1.64, -0.251); avatar.add(e);
+  });
+  var mouth = box(0.16, 0.04, 0.02, FACE); mouth.position.set(0, 1.5, -0.251); avatar.add(mouth);
+  var armL = limb(0.16, 0.6, 0.16, SHIRT, -0.33, 1.35);
+  var armR = limb(0.16, 0.6, 0.16, SHIRT,  0.33, 1.35);
+  var legL = limb(0.18, 0.75, 0.18, PANTS, -0.11, 0.75);
+  var legR = limb(0.18, 0.75, 0.18, PANTS,  0.11, 0.75);
+  scene.add(avatar);
+
+  function updateAvatar(dt) {
+    avatar.visible = (viewMode !== 0);         // 第一人称隐藏自身
+    if (!avatar.visible) return;
+    avatar.position.set(pos.x, pos.y, pos.z);
+    avatar.rotation.y = yaw;                   // 正面(-Z)朝向瞄准的水平方向
+    if (isMoving && onGround) walkPhase += dt * 9;
+    else walkPhase *= Math.pow(0.0001, dt);    // 停下平滑回正
+    var sw = Math.sin(walkPhase) * 0.7;
+    legL.rotation.x = sw;  legR.rotation.x = -sw;
+    armL.rotation.x = -sw; armR.rotation.x = sw;
+    if (swingT > 0) {                          // 挖击：右臂前挥盖过摆动
+      swingT = Math.max(0, swingT - dt);
+      armR.rotation.x = -Math.sin((swingT / 0.25) * Math.PI) * 1.8 - 0.3;
+    }
+  }
+
+  // 第三人称相机防穿墙：从眼睛沿相机方向步进，撞墙就收到墙前
+  // 命中时返回上一处“已确认为空”的位置(d-0.2)，必须 ≤ 实际碰撞距离，
+  // 否则会把相机推到墙的另一侧（透视/穿墙）。0.15 仅是避免塌缩到玩家头部的小下限。
+  function clampCamera(eye, dir, maxDist) {
+    for (var d = 0.2; d <= maxDist; d += 0.2) {
+      if (WORLD.has(k3(Math.floor(eye.x + dir.x * d), Math.floor(eye.y + dir.y * d), Math.floor(eye.z + dir.z * d))))
+        return Math.max(0.15, d - 0.2);
+    }
+    return maxDist;
+  }
+  function updateCamera() {
+    var eye = getEye(), aim = getAimDir();
+    if (viewMode === 2) {                       // 正面：相机在前方回看小人
+      _camDir.copy(aim);
+      camera.position.copy(eye).addScaledVector(_camDir, clampCamera(eye, _camDir, CAM_DIST));
+      camera.lookAt(eye); return;
+    }
+    if (viewMode === 1) {                       // 背后
+      _camDir.copy(aim).multiplyScalar(-1);
+      camera.position.copy(eye).addScaledVector(_camDir, clampCamera(eye, _camDir, CAM_DIST));
+    } else {                                    // 第一人称
+      camera.position.copy(eye);
+    }
+    camera.rotation.set(pitch, yaw, 0);
+  }
 
   function collides(p) {
     var minX = Math.floor(p.x - HW), maxX = Math.floor(p.x + HW);
@@ -308,6 +452,7 @@
     if (keys['KeyS']) f -= 1;
     if (keys['KeyD']) s += 1;
     if (keys['KeyA']) s -= 1;
+    isMoving = (f !== 0 || s !== 0);
     var len = Math.hypot(f, s) || 1;
     f /= len; s /= len;
     vel.x = (f * -Math.sin(yaw) + s * Math.cos(yaw)) * SPEED;
@@ -328,24 +473,22 @@
 
     if (keys['Space'] && onGround) { vel.y = JUMP_V; onGround = false; }
     if (pos.y < -25) { pos.copy(spawn); vel.set(0, 0, 0); } // 掉出世界重生
-
-    camera.position.set(pos.x, pos.y + EYE, pos.z);
-    camera.rotation.y = yaw;
-    camera.rotation.x = pitch;
   }
 
-  // ---------- 射线交互 ----------
+  // ---------- 射线交互（从眼睛沿瞄准方向，三种视角结果一致） ----------
   var raycaster = new THREE.Raycaster();
   raycaster.far = REACH;
-  var center = new THREE.Vector2(0, 0);
+
+  // 高亮射线节流：仅当位置/朝向变化或地形被编辑(rayDirty)时才重新检测
+  var rayDirty = true, _rx = NaN, _ry = NaN, _rz = NaN, _ryaw = NaN, _rpitch = NaN;
 
   function raycastBlock() {
-    raycaster.setFromCamera(center, camera);
-    var list = Object.keys(typeMeshes).map(function (t) { return typeMeshes[t].mesh; });
-    var hits = raycaster.intersectObjects(list, false);
+    raycaster.set(getEye(), getAimDir());     // aim 为单位向量
+    var hits = raycaster.intersectObjects(meshesNear(pos.x, pos.z), false);
     if (!hits.length) return null;
     var h = hits[0];
     var cell = h.object.userData.cells[h.instanceId];
+    if (!cell) return null;
     return { cell: cell, normal: h.face.normal };
   }
 
@@ -387,6 +530,43 @@
   }
   refreshHotbar();
 
+  // ---------- 小地图（右上角俯视，1px=1 列） ----------
+  var miniCanvas = document.getElementById('minimap');
+  var miniCtx = miniCanvas.getContext('2d');
+  var miniBase = document.createElement('canvas');
+  miniBase.width = miniBase.height = SIZE;
+  var miniBaseCtx = miniBase.getContext('2d');
+  var miniRGB = {};
+  Object.keys(TYPES).forEach(function (t) {
+    var h = TYPES[t].base;
+    miniRGB[t] = [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)];
+  });
+  function paintColumn(x, z) {                  // 取该列最高方块的颜色，按高度做明暗
+    var t = 0, ty = 0;
+    for (var y = MAXY; y >= 0; y--) { if (WORLD.has(k3(x, y, z))) { t = WORLD.get(k3(x, y, z)); ty = y; break; } }
+    if (!t) { miniBaseCtx.clearRect(x, z, 1, 1); return; }
+    var c = miniRGB[t], sh = Math.min(1, 0.55 + 0.45 * (ty / 14));
+    miniBaseCtx.fillStyle = 'rgb(' + (c[0] * sh | 0) + ',' + (c[1] * sh | 0) + ',' + (c[2] * sh | 0) + ')';
+    miniBaseCtx.fillRect(x, z, 1, 1);
+  }
+  function buildMiniBase() {
+    for (var x = 0; x < SIZE; x++)
+      for (var z = 0; z < SIZE; z++) paintColumn(x, z);
+  }
+  function drawMinimap() {
+    if (!locked) return;
+    miniCtx.clearRect(0, 0, SIZE, SIZE);
+    miniCtx.drawImage(miniBase, 0, 0);          // 1:1（SIZE 与画布同为 160）
+    miniCtx.save();
+    miniCtx.translate(pos.x, pos.z);
+    miniCtx.rotate(Math.atan2(-Math.sin(yaw), Math.cos(yaw))); // 箭头朝向 (−sinyaw,−cosyaw)
+    miniCtx.fillStyle = '#ff5050'; miniCtx.strokeStyle = '#fff'; miniCtx.lineWidth = 1;
+    miniCtx.beginPath();
+    miniCtx.moveTo(0, -6); miniCtx.lineTo(4, 5); miniCtx.lineTo(-4, 5); miniCtx.closePath();
+    miniCtx.fill(); miniCtx.stroke();
+    miniCtx.restore();
+  }
+
   // ---------- 输入 ----------
   var locked = false;
   var mask = document.getElementById('mask');
@@ -397,6 +577,7 @@
     locked = document.pointerLockElement === canvas;
     mask.style.display = locked ? 'none' : 'flex';
     crosshair.hidden = !locked;
+    miniCanvas.hidden = !locked;
   });
 
   document.addEventListener('mousemove', function (e) {
@@ -410,6 +591,7 @@
     keys[e.code] = true;
     if (e.code >= 'Digit1' && e.code <= 'Digit9') selectType(+e.code.slice(5));
     if (e.code === 'Space') e.preventDefault();
+    if (e.code === 'F5') { e.preventDefault(); viewMode = (viewMode + 1) % 3; } // 背后→正面→第一人称
   });
   document.addEventListener('keyup', function (e) { keys[e.code] = false; });
   document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
@@ -419,22 +601,27 @@
     var hit = raycastBlock();
     if (!hit) return;
     var c = hit.cell;
+    swingT = 0.25;                             // 触发挖击挥臂动画
+    rayDirty = true;                           // 地形已变，下一帧刷新高亮
     if (e.button === 0) {                      // 挖：进库存
       if (c[1] === 0) return;                  // 底层不可破坏
       var bt = WORLD.get(k3(c[0], c[1], c[2]));
-      WORLD.delete(k3(c[0], c[1], c[2]));
+      delB(c[0], c[1], c[2]);
       if (bt) inv[bt]++;
       refreshHotbar();
-      rebuildMeshes();
+      updateChunksFor(c[0], c[2]);
+      paintColumn(c[0], c[2]);
     } else if (e.button === 2) {               // 放：消耗库存
       if (inv[current] <= 0) return;           // 没货了
       var tx = c[0] + hit.normal.x, ty = c[1] + hit.normal.y, tz = c[2] + hit.normal.z;
+      if (tx < 0 || tx >= SIZE || tz < 0 || tz >= SIZE || ty < 0 || ty > MAXY) return; // 越界/超高不放
       if (WORLD.has(k3(tx, ty, tz))) return;
       if (playerOverlapsCell(tx, ty, tz)) return;
       setB(tx, ty, tz, current);
       inv[current]--;
       refreshHotbar();
-      rebuildMeshes();
+      updateChunksFor(tx, tz);
+      paintColumn(tx, tz);
     }
   });
 
@@ -450,21 +637,27 @@
     requestAnimationFrame(animate);
     var dt = Math.min(clock.getDelta(), 0.05);
     if (locked) updatePhysics(dt);
-    else { // 未锁定时也保持取景
-      camera.position.set(pos.x, pos.y + EYE, pos.z);
-      camera.rotation.y = yaw;
-      camera.rotation.x = pitch;
+    else isMoving = false;
+    updateCamera();
+    updateAvatar(dt);
+    if (!locked) {
+      highlight.visible = false;
+    } else if (rayDirty || pos.x !== _rx || pos.y !== _ry || pos.z !== _rz || yaw !== _ryaw || pitch !== _rpitch) {
+      rayDirty = false;
+      _rx = pos.x; _ry = pos.y; _rz = pos.z; _ryaw = yaw; _rpitch = pitch;
+      var hit = raycastBlock();
+      if (hit) {
+        highlight.position.set(hit.cell[0] + 0.5, hit.cell[1] + 0.5, hit.cell[2] + 0.5);
+        highlight.visible = true;
+      } else highlight.visible = false;
     }
-    var hit = locked ? raycastBlock() : null;
-    if (hit) {
-      highlight.position.set(hit.cell[0] + 0.5, hit.cell[1] + 0.5, hit.cell[2] + 0.5);
-      highlight.visible = true;
-    } else highlight.visible = false;
+    drawMinimap();
     renderer.render(scene, camera);
   }
 
   generateTerrain();
-  rebuildMeshes();
+  buildAllChunks();
+  buildMiniBase();
   animate();
 })();
 </script>
