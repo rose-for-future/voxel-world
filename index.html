@@ -357,7 +357,7 @@
   var keys = {};
 
   // ---------- 视角状态 ----------
-  var viewMode = 1;               // 0=第一人称 1=第三人称背后 2=第三人称正面
+  var viewMode = 1;               // 0=第一人称 1=第三人称背后（默认）
   var swingT = 0;                 // 挖击挥臂剩余时间
   var walkPhase = 0;              // 走路摆动相位
   var isMoving = false;
@@ -414,16 +414,11 @@
     return maxDist;
   }
   function updateCamera() {
-    var eye = getEye(), aim = getAimDir();
-    if (viewMode === 2) {                       // 正面：相机在前方回看小人
-      _camDir.copy(aim);
+    var eye = getEye();
+    if (viewMode === 1) {                       // 第三人称：相机在身后
+      _camDir.copy(getAimDir()).multiplyScalar(-1);
       camera.position.copy(eye).addScaledVector(_camDir, clampCamera(eye, _camDir, CAM_DIST));
-      camera.lookAt(eye); return;
-    }
-    if (viewMode === 1) {                       // 背后
-      _camDir.copy(aim).multiplyScalar(-1);
-      camera.position.copy(eye).addScaledVector(_camDir, clampCamera(eye, _camDir, CAM_DIST));
-    } else {                                    // 第一人称
+    } else {                                    // 第一人称：相机在眼睛处
       camera.position.copy(eye);
     }
     camera.rotation.set(pitch, yaw, 0);
@@ -592,7 +587,7 @@
     keys[e.code] = true;
     if (e.code >= 'Digit1' && e.code <= 'Digit9') selectType(+e.code.slice(5));
     if (e.code === 'Space') e.preventDefault();
-    if (e.code === 'KeyV') viewMode = (viewMode + 1) % 3; // 切换视角：背后→正面→第一人称
+    if (e.code === 'KeyV' && !e.repeat) viewMode = viewMode === 0 ? 1 : 0; // 第三人称背后 ↔ 第一人称
   });
   document.addEventListener('keyup', function (e) { keys[e.code] = false; });
   document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
