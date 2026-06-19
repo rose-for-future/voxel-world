@@ -114,7 +114,7 @@
   'use strict';
 
   // ---------- 基础常量 ----------
-  var SIZE = 160;                // 世界边长
+  var SIZE = 256;                // 世界边长
   var CHUNK = 32;                // 分块边长（SIZE/CHUNK = 5 块/轴）
   var GRAVITY = 24, JUMP_V = 8.5, SPEED = 5.2;
   var REACH = 6;                 // 可交互距离
@@ -528,7 +528,9 @@
 
   // ---------- 小地图（右上角俯视，1px=1 列） ----------
   var miniCanvas = document.getElementById('minimap');
+  miniCanvas.width = miniCanvas.height = SIZE;  // 绘制缓冲 = 世界边长(1px=1列)，由 CSS 缩放显示
   var miniCtx = miniCanvas.getContext('2d');
+  var ARROW = SIZE / 160;                        // 箭头按地图大小缩放，保持屏上观感一致
   var miniBase = document.createElement('canvas');
   miniBase.width = miniBase.height = SIZE;
   var miniBaseCtx = miniBase.getContext('2d');
@@ -557,9 +559,9 @@
     miniCtx.save();
     miniCtx.translate(pos.x, pos.z);
     miniCtx.rotate(Math.atan2(-Math.sin(yaw), Math.cos(yaw))); // 箭头朝向 (−sinyaw,−cosyaw)
-    miniCtx.fillStyle = '#ff5050'; miniCtx.strokeStyle = '#fff'; miniCtx.lineWidth = 1;
+    miniCtx.fillStyle = '#ff5050'; miniCtx.strokeStyle = '#fff'; miniCtx.lineWidth = ARROW;
     miniCtx.beginPath();
-    miniCtx.moveTo(0, -6); miniCtx.lineTo(4, 5); miniCtx.lineTo(-4, 5); miniCtx.closePath();
+    miniCtx.moveTo(0, -6 * ARROW); miniCtx.lineTo(4 * ARROW, 5 * ARROW); miniCtx.lineTo(-4 * ARROW, 5 * ARROW); miniCtx.closePath();
     miniCtx.fill(); miniCtx.stroke();
     miniCtx.restore();
   }
